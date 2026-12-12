@@ -233,13 +233,14 @@ jobs:
           trap 'kill "${WATCHDOG_PID}" 2>/dev/null || true' EXIT
 
           cd /rom
-          set +u
+          set +euo pipefail
           source build/envsetup.sh
           export USE_CCACHE=0
           unset CCACHE_EXEC
           export GLOBAL_THINLTO=false
           export USE_THINLTO_CACHE=false
-          lunch "lineage_on7xelte-${BUILD_VARIANT}"
+          lunch "lineage_on7xelte-${BUILD_VARIANT}" || exit 1
+          set -eo pipefail
           mka bacon -j3
 
       - name: Verify system.img size, checksum, and package release artifacts
