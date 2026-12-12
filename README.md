@@ -38,9 +38,13 @@ Workflow mới [build-novaos.yml](.github/workflows/build-novaos.yml) khắc ph�
 
 1. Mở repo trên GitHub → tab **Actions**.
 2. Kiểm tra workflow **Validate NovaOS Config** chạy tự động trên nhánh `novaos-a11` báo xanh (unit test + `git ls-remote` toàn bộ upstream + dry-run 2x trên upstream thật).
-3. Chọn workflow **Build NovaOS 11 ROM (SM-G610F)** → bấm **Run workflow**:
-   - **Use workflow from**: chọn nhánh **`novaos-a11`** (quan trọng!).
-   - Có thể tùy chỉnh `rom_name` (`NovaOS`), `rom_version` (`1.0`), `kernel_tag` (`NovaKernel-7870`), `include_gapps` (`true`), `debloat` (`true`), `build_variant` (`userdebug`), `dexpreopt_mode` (`boot_and_system_server`).
+3. Chọn một trong hai cách để kích hoạt build:
+   - **Cách A (khuyên dùng từ CLI/Git)**: đẩy một tag dạng `build-novaos-*` từ nhánh `novaos-a11`:
+     ```powershell
+     git tag build-novaos-v1.0-1
+     git push origin build-novaos-v1.0-1
+     ```
+   - **Cách B (từ giao diện GitHub)**: vào workflow **Build NovaOS 11 ROM (SM-G610F)** → bấm **Run workflow** → chọn **Use workflow from: `novaos-a11`** (có thể tùy chỉnh `rom_name`, `rom_version`, `kernel_tag`, `include_gapps`, `debloat`, `build_variant`, `dexpreopt_mode`).
 4. Sau khi build xong (~3.5 – 5 giờ), vào mục **Releases** để tải:
    - `NovaOS-11.0-*-on7xelte-v1.0.zip`
    - `NovaOS-11.0-*-on7xelte-v1.0.zip.sha256sum`

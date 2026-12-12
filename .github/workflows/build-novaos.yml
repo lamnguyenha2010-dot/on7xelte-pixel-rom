@@ -1,6 +1,9 @@
 name: Build NovaOS 11 ROM (SM-G610F)
 
 on:
+  push:
+    tags:
+      - 'build-novaos-*'
   workflow_dispatch:
     inputs:
       rom_name:
@@ -63,6 +66,37 @@ jobs:
     steps:
       - name: Checkout configuration repository
         uses: actions/checkout@v4
+
+      - name: Resolve build configuration
+        env:
+          INPUT_ROM_NAME: ${{ inputs.rom_name }}
+          INPUT_ROM_VERSION: ${{ inputs.rom_version }}
+          INPUT_KERNEL_TAG: ${{ inputs.kernel_tag }}
+          INPUT_INCLUDE_GAPPS: ${{ inputs.include_gapps }}
+          INPUT_DEBLOAT: ${{ inputs.debloat }}
+          INPUT_BUILD_VARIANT: ${{ inputs.build_variant }}
+          INPUT_DEXPREOPT_MODE: ${{ inputs.dexpreopt_mode }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          ROM_NAME="${INPUT_ROM_NAME:-NovaOS}"
+          ROM_VERSION="${INPUT_ROM_VERSION:-1.0}"
+          KERNEL_TAG="${INPUT_KERNEL_TAG:-NovaKernel-7870}"
+          INCLUDE_GAPPS="${INPUT_INCLUDE_GAPPS:-true}"
+          DEBLOAT="${INPUT_DEBLOAT:-true}"
+          BUILD_VARIANT="${INPUT_BUILD_VARIANT:-userdebug}"
+          DEXPREOPT_MODE="${INPUT_DEXPREOPT_MODE:-boot_and_system_server}"
+          RELEASE_TAG="${INPUT_RELEASE_TAG:-}"
+          {
+            echo "ROM_NAME=${ROM_NAME}"
+            echo "ROM_VERSION=${ROM_VERSION}"
+            echo "KERNEL_TAG=${KERNEL_TAG}"
+            echo "INCLUDE_GAPPS=${INCLUDE_GAPPS}"
+            echo "DEBLOAT=${DEBLOAT}"
+            echo "BUILD_VARIANT=${BUILD_VARIANT}"
+            echo "DEXPREOPT_MODE=${DEXPREOPT_MODE}"
+            echo "RELEASE_TAG=${RELEASE_TAG}"
+          } >> "${GITHUB_ENV}"
+          echo "Resolved config: ROM=${ROM_NAME} v${ROM_VERSION}, kernel=${KERNEL_TAG}, gapps=${INCLUDE_GAPPS}, debloat=${DEBLOAT}, variant=${BUILD_VARIANT}, dexpreopt=${DEXPREOPT_MODE}, release_tag=${RELEASE_TAG:-auto}"
 
       - name: Verify runner resources & protect GitHub Runner from OOM killer
         run: |
@@ -142,7 +176,7 @@ jobs:
           repo init -u https://github.com/crdroidandroid/android.git -b 11.0 --depth=1 --no-repo-verify -g default,-darwin,-mips,-notdefault
           mkdir -p .repo/local_manifests
 
-          if [ "${{ inputs.include_gapps }}" = "true" ]; then
+          if [ "${INCLUDE_GAPPS}" = "true" ]; then
             cp "${GITHUB_WORKSPACE}/manifests/novaos_on7xelte.xml" .repo/local_manifests/novaos_on7xelte.xml
           else
             grep -v 'vendor/gapps\|gitlab-mtg' "${GITHUB_WORKSPACE}/manifests/novaos_on7xelte.xml" > .repo/local_manifests/novaos_on7xelte.xml
@@ -169,13 +203,13 @@ jobs:
         run: |
           python3 "${GITHUB_WORKSPACE}/scripts/customize_rom.py" \
             --rom-root /rom \
-            --rom-name "${{ inputs.rom_name }}" \
-            --rom-version "${{ inputs.rom_version }}" \
-            --kernel-tag "${{ inputs.kernel_tag }}" \
+            --rom-name "${ROM_NAME}" \
+            --rom-version "${ROM_VERSION}" \
+            --kernel-tag "${KERNEL_TAG}" \
             --maintainer "${{ github.actor }}" \
-            --with-gapps "${{ inputs.include_gapps }}" \
-            --debloat "${{ inputs.debloat }}" \
-            --dexpreopt-mode "${{ inputs.dexpreopt_mode }}"
+            --with-gapps "${INCLUDE_GAPPS}" \
+            --debloat "${DEBLOAT}" \
+            --dexpreopt-mode "${DEXPREOPT_MODE}"
 
       - name: Compile NovaOS 11 for on7xelte (OOM-guarded)
         shell: bash
@@ -183,7 +217,7 @@ jobs:
           set -eo pipefail
           export TMPDIR="/rom/_tmp"
           export _JAVA_OPTIONS="-Xmx4g"
-          export WITH_GAPPS="${{ inputs.include_gapps }}"
+          export WITH_GAPPS="${INCLUDE_GAPPS}"
           export BUILD_USERNAME="novaos"
           export BUILD_HOSTNAME="on7xelte"
           export LC_ALL=C
@@ -200,7 +234,7 @@ jobs:
           cd /rom
           set +u
           source build/envsetup.sh
-          lunch "lineage_on7xelte-${{ inputs.build_variant }}"
+          lunch "lineage_on7xelte-${BUILD_VARIANT}"
           mka bacon -j3
 
       - name: Verify system.img size, checksum, and package release artifacts
@@ -209,7 +243,7 @@ jobs:
           set -euo pipefail
           export TMPDIR="/rom/_tmp"
           OUT_DIR="/rom/out/target/product/on7xelte"
-          ROM_ZIP=$(ls -1 "${OUT_DIR}"/"${{ inputs.rom_name }}"-11.0-*-on7xelte-v"${{ inputs.rom_version }}".zip 2>/dev/null | head -n 1 || true)
+          ROM_ZIP=$(ls -1 "${OUT_DIR}"/"${ROM_NAME}"-11.0-*-on7xelte-v"${ROM_VERSION}".zip 2>/dev/null | head -n 1 || true)
           if [ -z "${ROM_ZIP}" ] || [ ! -f "${ROM_ZIP}" ]; then
             ROM_ZIP=$(ls -1 "${OUT_DIR}"/*-on7xelte*.zip 2>/dev/null | head -n 1 || true)
           fi
@@ -248,28 +282,28 @@ jobs:
           ZIP_SIZE_MB=$(du -m "${STAGE_DIR}/${ZIP_NAME}" | awk '{print $1}')
           ZIP_SHA256=$(awk '{print $1}' "${STAGE_DIR}/${ZIP_NAME}.sha256sum")
 
-          if [ -n "${{ inputs.release_tag }}" ]; then
-            TAG="${{ inputs.release_tag }}"
+          if [ -n "${RELEASE_TAG}" ]; then
+            TAG="${RELEASE_TAG}"
           else
-            TAG="novaos-11-v${{ inputs.rom_version }}-$(date -u +%Y%m%d)-${{ github.run_number }}"
+            TAG="novaos-11-v${ROM_VERSION}-$(date -u +%Y%m%d)-${{ github.run_number }}"
           fi
 
           cat > "${STAGE_DIR}/build_info.txt" <<EOF
-          ROM: ${{ inputs.rom_name }} v${{ inputs.rom_version }} (Android 11 / crDroid 7 base)
+          ROM: ${ROM_NAME} v${ROM_VERSION} (Android 11 / crDroid 7 base)
           Device: Samsung Galaxy J7 Prime (SM-G610F / on7xelte)
-          Kernel: Exynos 7870 3.18 (${{ inputs.kernel_tag }})
+          Kernel: Exynos 7870 3.18 (${KERNEL_TAG})
           Maintainer: ${{ github.actor }}
           Release Tag: ${TAG}
-          Build Variant: ${{ inputs.build_variant }}
-          Inline GApps (MindTheGapps ARM rho): ${{ inputs.include_gapps }}
-          Debloat Enabled: ${{ inputs.debloat }}
-          Dexpreopt Mode: ${{ inputs.dexpreopt_mode }}
+          Build Variant: ${BUILD_VARIANT}
+          Inline GApps (MindTheGapps ARM rho): ${INCLUDE_GAPPS}
+          Debloat Enabled: ${DEBLOAT}
+          Dexpreopt Mode: ${DEXPREOPT_MODE}
           ZIP Filename: ${ZIP_NAME}
           ZIP Size: ${ZIP_SIZE_MB} MiB
           SHA256: ${ZIP_SHA256}
           Applied Customizations:
-            - Custom branding (${{ inputs.rom_name }} v${{ inputs.rom_version }}) + vendor/extra overrides
-            - Kernel defconfig: LOCALVERSION=-${{ inputs.kernel_tag }}, default I/O=noop, BPF JIT=y
+            - Custom branding (${ROM_NAME} v${ROM_VERSION}) + vendor/extra overrides
+            - Kernel defconfig: LOCALVERSION=-${KERNEL_TAG}, default I/O=noop, BPF JIT=y
             - ZRAM 1.5 GiB (LZ4, swappiness=100, page-cluster=0)
             - Interactive governor (hispeed_freq=1144000, go_hispeed_load=70, boostpulse=40ms)
             - eMMC I/O (noop scheduler, read_ahead_kb=128, iostats=0)
@@ -286,7 +320,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.pkg.outputs.tag }}
-          name: "${{ inputs.rom_name }} 11 v${{ inputs.rom_version }} for SM-G610F (${{ steps.pkg.outputs.tag }})"
+          name: "${{ env.ROM_NAME }} 11 v${{ env.ROM_VERSION }} for SM-G610F (${{ steps.pkg.outputs.tag }})"
           body_path: /rom/_tmp/release_assets/build_info.txt
           files: |
             /rom/_tmp/release_assets/*.zip
