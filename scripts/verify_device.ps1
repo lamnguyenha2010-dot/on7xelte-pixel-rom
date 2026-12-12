@@ -1,10 +1,12 @@
 <#
 .SYNOPSIS
-    Kiem tra sau khi flash SM-G610F da boot vao Android 11 Pure-Pixel (qua ADB).
+    Kiem tra sau khi flash NovaOS 11 tren SM-G610F da boot vao Android 11 (qua ADB).
 #>
 [CmdletBinding()]
 param(
-    [switch]$ExpectGapps = $true
+    [switch]$ExpectGapps = $true,
+    [string]$RomName = 'NovaOS',
+    [string]$KernelTag = 'NovaKernel-7870'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,6 +46,15 @@ Add-Check 'Android Version' ($release -eq '11') $release '11'
 $device = Invoke-AdbShell 'getprop ro.product.device'
 Add-Check 'Device Codename' ($device -eq 'on7xelte') $device 'on7xelte'
 
+$novaosVer = Invoke-AdbShell 'getprop ro.novaos.version'
+$displayId = Invoke-AdbShell 'getprop ro.build.display.id'
+$romBrandingActual = if ($novaosVer) { "$novaosVer ($displayId)" } else { $displayId }
+$romBrandingOk = ($novaosVer -match [regex]::Escape($RomName)) -or ($displayId -match [regex]::Escape($RomName))
+Add-Check 'NovaOS Branding' $romBrandingOk $romBrandingActual "Contains $RomName"
+
+$kernelVer = Invoke-AdbShell 'uname -r'
+Add-Check 'Custom Kernel Tag' ($kernelVer -match [regex]::Escape($KernelTag)) $kernelVer "Contains $KernelTag"
+
 $swaps = Invoke-AdbShell 'cat /proc/swaps'
 $zramOk = $swaps -match 'zram0\s+partition\s+(\d+)' -and ([int64]$Matches[1] -ge 1400000)
 Add-Check 'ZRAM Active (~1.5GB)' $zramOk ($swaps -replace "`n", ' | ') '>= 1400000 KB on zram0'
@@ -82,4 +93,4 @@ if ($failed.Count -gt 0) {
     Write-Warning "$($failed.Count) muc kiem tra chua dat."
     exit 1
 }
-Write-Host 'TAT CA KIEM TRA KY THUAT DEU DAT!' -ForegroundColor Green
+Write-Host 'TAT CA KIEM TRA KY THUAT NOVAOS 11 DEU DAT!' -ForegroundColor Green

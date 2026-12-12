@@ -1,0 +1,81 @@
+name: Validate NovaOS Config
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Validate Manifest, Unit Tests & Upstream Dry-Run
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate Python syntax, XML manifest, and unit tests
+        run: |
+          python3 -m py_compile scripts/customize_rom.py tests/test_customize_rom.py
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('manifests/novaos_on7xelte.xml'); print('Manifest XML valid')"
+          python3 -m unittest discover -s tests -v
+
+      - name: Check upstream repository accessibility
+        run: |
+          check_ref() {
+            local url="$1"
+            local ref="$2"
+            echo "Checking ${url} (${ref:-HEAD}) ..."
+            if [ -n "${ref}" ]; then
+              git ls-remote --exit-code --heads "${url}" "${ref}" > /dev/null
+            else
+              git ls-remote --exit-code --heads "${url}" > /dev/null
+            fi
+          }
+
+          check_ref "https://github.com/crdroidandroid/android.git" "11.0"
+          check_ref "https://github.com/DevOtag-Open-Source/android_device_samsung_on7xelte.git" "eleven"
+          check_ref "https://github.com/DevOtag-Open-Source/android_vendor_samsung_on7xelte.git" "eleven"
+          check_ref "https://github.com/DevOtag-Open-Source/android_kernel_samsung_exynos7870.git" "eleven"
+          check_ref "https://github.com/LineageOS/android_hardware_samsung.git" "lineage-18.1"
+          check_ref "https://gitlab.com/MindTheGapps/vendor_gapps.git" "rho"
+          check_ref "https://gitlab.com/crdroidandroid/android_external_faceunlock.git" ""
+          check_ref "https://gitlab.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r445002.git" ""
+
+      - name: Dry-run customize_rom.py against real upstream trees (2x idempotency)
+        run: |
+          mkdir -p /tmp/novaos-dryrun/device/samsung /tmp/novaos-dryrun/kernel/samsung /tmp/novaos-dryrun/vendor
+          git clone --depth=1 -b eleven https://github.com/DevOtag-Open-Source/android_device_samsung_on7xelte.git /tmp/novaos-dryrun/device/samsung/on7xelte
+          git clone --depth=1 -b eleven https://github.com/DevOtag-Open-Source/android_kernel_samsung_exynos7870.git /tmp/novaos-dryrun/kernel/samsung/exynos7870
+          git clone --depth=1 -b 11.0 https://github.com/crdroidandroid/android_vendor_crdroid.git /tmp/novaos-dryrun/vendor/lineage
+
+          echo "=== Run 1 ==="
+          python3 scripts/customize_rom.py \
+            --rom-root /tmp/novaos-dryrun \
+            --rom-name NovaOS \
+            --rom-version 1.0 \
+            --kernel-tag NovaKernel-7870 \
+            --maintainer "${GITHUB_ACTOR:-ci-tester}" \
+            --with-gapps true \
+            --debloat true \
+            --dexpreopt-mode boot_and_system_server
+
+          echo "=== Run 2 (Idempotency) ==="
+          python3 scripts/customize_rom.py \
+            --rom-root /tmp/novaos-dryrun \
+            --rom-name NovaOS \
+            --rom-version 1.0 \
+            --kernel-tag NovaKernel-7870 \
+            --maintainer "${GITHUB_ACTOR:-ci-tester}" \
+            --with-gapps true \
+            --debloat true \
+            --dexpreopt-mode boot_and_system_server
+
+          echo "=== Resulting device tree diff ==="
+          git -C /tmp/novaos-dryrun/device/samsung/on7xelte diff --stat
+          echo "=== Resulting kernel defconfig diff ==="
+          git -C /tmp/novaos-dryrun/kernel/samsung/exynos7870 diff
+          echo "=== Resulting vendor/lineage diff ==="
+          git -C /tmp/novaos-dryrun/vendor/lineage diff --stat

@@ -1,15 +1,30 @@
-name: Build Pure-Pixel Android 11 ROM (SM-G610F)
+name: Build NovaOS 11 ROM (SM-G610F)
 
 on:
   workflow_dispatch:
     inputs:
+      rom_name:
+        description: 'Custom ROM name'
+        type: string
+        required: true
+        default: 'NovaOS'
+      rom_version:
+        description: 'Custom ROM version'
+        type: string
+        required: true
+        default: '1.0'
+      kernel_tag:
+        description: 'Custom Kernel LOCALVERSION tag'
+        type: string
+        required: true
+        default: 'NovaKernel-7870'
       include_gapps:
         description: 'Bake MindTheGapps 32-bit ARM Android 11 inline'
         type: boolean
         required: true
         default: true
-      debloat_lineage:
-        description: 'Remove redundant Lineage apps for Pure-Pixel experience'
+      debloat:
+        description: 'Remove redundant Lineage/crDroid apps'
         type: boolean
         required: true
         default: true
@@ -21,11 +36,15 @@ on:
         options:
           - userdebug
           - user
-      skip_dexpreopt:
-        description: 'Emergency toggle: skip dexpreopt only if runner hits disk/time limits'
-        type: boolean
+      dexpreopt_mode:
+        description: 'Dexpreopt policy (boot_and_system_server prevents runner OOM)'
+        type: choice
         required: true
-        default: false
+        default: 'boot_and_system_server'
+        options:
+          - boot_and_system_server
+          - off
+          - full
       release_tag:
         description: 'Custom GitHub Release tag (optional, auto-generated if blank)'
         type: string
@@ -36,8 +55,8 @@ permissions:
   contents: write
 
 jobs:
-  build-rom:
-    name: Build LineageOS 18.1 Pure-Pixel (on7xelte)
+  build-novaos:
+    name: Build NovaOS 11 (crDroid 7 base / on7xelte)
     runs-on: ubuntu-22.04
     timeout-minutes: 360
 
@@ -45,17 +64,26 @@ jobs:
       - name: Checkout configuration repository
         uses: actions/checkout@v4
 
-      - name: Verify runner resources (Public repo check)
+      - name: Verify runner resources & protect GitHub Runner from OOM killer
         run: |
           TOTAL_RAM_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
           TOTAL_RAM_GB=$((TOTAL_RAM_KB / 1024 / 1024))
           CPU_COUNT=$(nproc)
           echo "Detected CPU cores: ${CPU_COUNT}, RAM: ~${TOTAL_RAM_GB} GiB"
           if [ "${TOTAL_RAM_GB}" -lt 12 ]; then
-            echo "::warning::Detected less than 12 GiB RAM (${TOTAL_RAM_GB} GiB). Private GitHub repos only get 2 vCPU / 8 GiB RAM and may fail with OOM. Make sure this repository is PUBLIC for 4 vCPU / 16 GiB RAM!"
+            echo "::warning::Detected less than 12 GiB RAM (${TOTAL_RAM_GB} GiB). Ensure this repository is PUBLIC for 4 vCPU / 16 GiB RAM!"
           fi
 
-      - name: Install LineageOS 18.1 build dependencies
+          for proc in Runner.Listener Runner.Worker; do
+            for pid in $(pgrep -f "$proc" || true); do
+              if [ -w "/proc/${pid}/oom_score_adj" ] || sudo test -e "/proc/${pid}/oom_score_adj"; then
+                echo -900 | sudo tee "/proc/${pid}/oom_score_adj" > /dev/null || true
+                echo "Protected ${proc} (PID ${pid}) with oom_score_adj=-900"
+              fi
+            done
+          done
+
+      - name: Install Android 11 / crDroid 7 build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -84,12 +112,12 @@ jobs:
             /opt/microsoft/msedge \
             /usr/lib/firefox || true
 
-      - name: Maximize build disk space and enable 4GB swap
+      - name: Maximize build disk space and enable 8GB swap
         uses: easimon/maximize-build-space@v10
         with:
           root-reserve-mb: 2048
           temp-reserve-mb: 100
-          swap-size-mb: 4096
+          swap-size-mb: 8192
           build-mount-path: /rom
           remove-dotnet: 'true'
           remove-android: 'true'
@@ -103,26 +131,26 @@ jobs:
           df -h / /rom
           free -h
 
-      - name: Initialize repo and shallow-sync LineageOS 18.1 + on7xelte
+      - name: Initialize repo and shallow-sync crDroid 11.0 + on7xelte
         run: |
           export TMPDIR="/rom/_tmp"
-          git config --global user.name "PixelBuilder"
-          git config --global user.email "builder@on7xelte.local"
+          git config --global user.name "NovaBuilder"
+          git config --global user.email "builder@novaos.local"
           git config --global color.ui false
 
           cd /rom
-          repo init -u https://github.com/LineageOS/android.git -b lineage-18.1 --depth=1 --no-repo-verify
+          repo init -u https://github.com/crdroidandroid/android.git -b 11.0 --depth=1 --no-repo-verify -g default,-darwin,-mips,-notdefault
           mkdir -p .repo/local_manifests
 
           if [ "${{ inputs.include_gapps }}" = "true" ]; then
-            cp "${GITHUB_WORKSPACE}/manifests/on7xelte_pixel.xml" .repo/local_manifests/on7xelte_pixel.xml
+            cp "${GITHUB_WORKSPACE}/manifests/novaos_on7xelte.xml" .repo/local_manifests/novaos_on7xelte.xml
           else
-            grep -v 'vendor/gapps\|gitlab-mtg' "${GITHUB_WORKSPACE}/manifests/on7xelte_pixel.xml" > .repo/local_manifests/on7xelte_pixel.xml
+            grep -v 'vendor/gapps\|gitlab-mtg' "${GITHUB_WORKSPACE}/manifests/novaos_on7xelte.xml" > .repo/local_manifests/novaos_on7xelte.xml
           fi
 
           repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j8
 
-      - name: Reclaim pre-build disk space (.repo and non-Linux prebuilts)
+      - name: Reclaim pre-build disk space (.repo, .git, non-Linux prebuilts, CTS/VTS)
         run: |
           echo "=== Disk usage BEFORE cleanup ==="
           df -h /rom
@@ -130,41 +158,50 @@ jobs:
           find /rom -maxdepth 5 -name ".git" -exec rm -rf {} +
           rm -rf /rom/prebuilts/*/darwin-x86 /rom/prebuilts/*/*/darwin-x86
           rm -rf /rom/prebuilts/sdk/tools/darwin /rom/prebuilts/sdk/tools/windows
+          rm -rf /rom/cts /rom/developers /rom/docs /rom/test/vts /rom/test/vts-testcase
           if [ -d /rom/vendor/gapps ]; then
             rm -rf /rom/vendor/gapps/arm64 /rom/vendor/gapps/x86
           fi
           echo "=== Disk usage AFTER cleanup ==="
           df -h /rom
 
-      - name: Apply Pure-Pixel and Exynos 7870 smoothness patches
+      - name: Apply NovaOS 11 branding, kernel & Exynos 7870 smoothness patches
         run: |
-          python3 "${GITHUB_WORKSPACE}/scripts/apply_patches.py" \
+          python3 "${GITHUB_WORKSPACE}/scripts/customize_rom.py" \
             --rom-root /rom \
+            --rom-name "${{ inputs.rom_name }}" \
+            --rom-version "${{ inputs.rom_version }}" \
+            --kernel-tag "${{ inputs.kernel_tag }}" \
+            --maintainer "${{ github.actor }}" \
             --with-gapps "${{ inputs.include_gapps }}" \
-            --debloat "${{ inputs.debloat_lineage }}"
+            --debloat "${{ inputs.debloat }}" \
+            --dexpreopt-mode "${{ inputs.dexpreopt_mode }}"
 
-          if [ "${{ inputs.skip_dexpreopt }}" = "true" ]; then
-            echo "" >> /rom/device/samsung/on7xelte/BoardConfig.mk
-            echo "WITH_DEXPREOPT := false" >> /rom/device/samsung/on7xelte/BoardConfig.mk
-            echo "[INFO] Disabled dexpreopt as requested via skip_dexpreopt=true"
-          fi
-
-      - name: Compile LineageOS 18.1 Pure-Pixel for on7xelte
+      - name: Compile NovaOS 11 for on7xelte (OOM-guarded)
         shell: bash
         run: |
           set -eo pipefail
           export TMPDIR="/rom/_tmp"
-          export _JAVA_OPTIONS="-Xmx6g"
+          export _JAVA_OPTIONS="-Xmx4g"
           export WITH_GAPPS="${{ inputs.include_gapps }}"
-          export BUILD_USERNAME="pixel"
+          export BUILD_USERNAME="novaos"
           export BUILD_HOSTNAME="on7xelte"
           export LC_ALL=C
+
+          (
+            while true; do
+              sleep 300
+              echo "[WATCHDOG $(date -u +%H:%M:%S)] $(df -h /rom | awk 'NR==2{print "disk_avail="$4" used="$5}') | $(free -m | awk '/Mem:/{print "ram_used="$3"MB/"$2"MB"} /Swap:/{print "swap_used="$3"MB/"$2"MB"}' | tr '\n' ' ')"
+            done
+          ) &
+          WATCHDOG_PID=$!
+          trap 'kill "${WATCHDOG_PID}" 2>/dev/null || true' EXIT
 
           cd /rom
           set +u
           source build/envsetup.sh
           lunch "lineage_on7xelte-${{ inputs.build_variant }}"
-          mka bacon -j"$(nproc)"
+          mka bacon -j3
 
       - name: Verify system.img size, checksum, and package release artifacts
         id: pkg
@@ -172,9 +209,13 @@ jobs:
           set -euo pipefail
           export TMPDIR="/rom/_tmp"
           OUT_DIR="/rom/out/target/product/on7xelte"
-          ROM_ZIP=$(ls -1 "${OUT_DIR}"/lineage-18.1-*-on7xelte.zip | head -n 1)
-          if [ ! -f "${ROM_ZIP}" ]; then
+          ROM_ZIP=$(ls -1 "${OUT_DIR}"/"${{ inputs.rom_name }}"-11.0-*-on7xelte-v"${{ inputs.rom_version }}".zip 2>/dev/null | head -n 1 || true)
+          if [ -z "${ROM_ZIP}" ] || [ ! -f "${ROM_ZIP}" ]; then
+            ROM_ZIP=$(ls -1 "${OUT_DIR}"/*-on7xelte*.zip 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -z "${ROM_ZIP}" ] || [ ! -f "${ROM_ZIP}" ]; then
             echo "::error::Compiled ROM ZIP not found in ${OUT_DIR}"
+            ls -la "${OUT_DIR}" || true
             exit 1
           fi
 
@@ -210,26 +251,30 @@ jobs:
           if [ -n "${{ inputs.release_tag }}" ]; then
             TAG="${{ inputs.release_tag }}"
           else
-            TAG="on7xelte-a11-pixel-$(date -u +%Y%m%d)-${{ github.run_number }}"
+            TAG="novaos-11-v${{ inputs.rom_version }}-$(date -u +%Y%m%d)-${{ github.run_number }}"
           fi
 
           cat > "${STAGE_DIR}/build_info.txt" <<EOF
+          ROM: ${{ inputs.rom_name }} v${{ inputs.rom_version }} (Android 11 / crDroid 7 base)
           Device: Samsung Galaxy J7 Prime (SM-G610F / on7xelte)
-          Base ROM: LineageOS 18.1 (Android 11) + DevOtag eleven tree
+          Kernel: Exynos 7870 3.18 (${{ inputs.kernel_tag }})
+          Maintainer: ${{ github.actor }}
           Release Tag: ${TAG}
           Build Variant: ${{ inputs.build_variant }}
           Inline GApps (MindTheGapps ARM rho): ${{ inputs.include_gapps }}
-          Lineage Debloat: ${{ inputs.debloat_lineage }}
-          Skip Dexpreopt: ${{ inputs.skip_dexpreopt }}
+          Debloat Enabled: ${{ inputs.debloat }}
+          Dexpreopt Mode: ${{ inputs.dexpreopt_mode }}
           ZIP Filename: ${ZIP_NAME}
           ZIP Size: ${ZIP_SIZE_MB} MiB
           SHA256: ${ZIP_SHA256}
-          Applied Optimizations:
+          Applied Customizations:
+            - Custom branding (${{ inputs.rom_name }} v${{ inputs.rom_version }}) + vendor/extra overrides
+            - Kernel defconfig: LOCALVERSION=-${{ inputs.kernel_tag }}, default I/O=noop, BPF JIT=y
             - ZRAM 1.5 GiB (LZ4, swappiness=100, page-cluster=0)
             - Interactive governor (hispeed_freq=1144000, go_hispeed_load=70, boostpulse=40ms)
-            - eMMC I/O (noop scheduler, read_ahead_kb=128)
+            - eMMC I/O (noop scheduler, read_ahead_kb=128, iostats=0)
             - SurfaceFlinger blur off + latch_unsignaled=1 + LMKD minfree tuning
-            - Gesture navigation default, circular Pixel icons, 0.75x animation scale
+            - Gesture navigation default, circular icons, 0.75x animation scale
             - ADB secure=1 hardened for daily use
           EOF
 
@@ -241,7 +286,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.pkg.outputs.tag }}
-          name: "SM-G610F Pure-Pixel Android 11 (${{ steps.pkg.outputs.tag }})"
+          name: "${{ inputs.rom_name }} 11 v${{ inputs.rom_version }} for SM-G610F (${{ steps.pkg.outputs.tag }})"
           body_path: /rom/_tmp/release_assets/build_info.txt
           files: |
             /rom/_tmp/release_assets/*.zip

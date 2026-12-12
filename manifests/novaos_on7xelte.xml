@@ -13,8 +13,8 @@
            name="DevOtag-Open-Source/android_kernel_samsung_exynos7870"
            remote="github" revision="eleven" clone-depth="1" />
 
-  <!-- Samsung Hardware HALs (LineageOS 18.1) -->
-  <!-- Note: packages/resources/devicesettings is already in LineageOS snippets/lineage.xml -->
+  <!-- Samsung Hardware HALs (LineageOS 18.1 / crDroid 7 compatible) -->
+  <!-- Note: packages/resources/devicesettings is already declared in crDroid snippets/lineage.xml -->
   <project path="hardware/samsung"
            name="LineageOS/android_hardware_samsung"
            remote="github" revision="lineage-18.1" clone-depth="1" />

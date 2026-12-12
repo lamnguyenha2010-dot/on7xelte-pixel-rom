@@ -1,59 +1,62 @@
-# Custom ROM Thuần Google Pixel Siêu Mượt cho Samsung Galaxy J7 Prime (`SM-G610F` / `on7xelte`)
+# NovaOS 11 — Custom ROM Mới Hoàn Toàn cho Samsung Galaxy J7 Prime (`SM-G610F` / `on7xelte`)
 
-Dự án xây dựng tự động bằng **GitHub Actions (0đ)** cho **SM-G610F**:
-- **Nền ROM**: LineageOS 18.1 (**Android 11**) + Device/Vendor/Kernel 3.18 của `DevOtag-Open-Source` (`eleven`).
-- **Kiến trúc tối ưu RAM**: Userspace 32-bit `arm` + kernel 64-bit `arm64`, dùng **nguyên phân vùng gốc 3.0 GB `/system`** (không cần chia lại `VENDOR`, an toàn tuyệt đối).
-- **Thuần Google Pixel nhẹ nhất**: Tích hợp sẵn **MindTheGapps 32-bit (`rho`)**, gỡ sạch app Lineage thừa (`Email`, `Eleven`, `Jelly`, `Etar`, `Seedvault`, `AudioFX`, `Backgrounds`), bật mặc định điều hướng cử chỉ, icon tròn Pixel, animation `0.75x`.
-- **5 tối ưu mượt cho Exynos 7870 (3 GB RAM)**:
-  1. Bật **ZRAM 1.5 GB nén LZ4** (`swappiness=100`, `page-cluster=0`).
+Dự án build mới hoàn toàn một bản Custom ROM riêng mang tên **NovaOS 11** trên nhánh `novaos-a11`, biên dịch trực tiếp từ mã nguồn **crDroid 7 (Android 11)** kết hợp Device / Vendor / Kernel 3.18 của `DevOtag-Open-Source` và hệ thống tinh chỉnh riêng cho phần cứng **Exynos 7870 (3 GB RAM)**.
+
+---
+
+## Điểm mới của NovaOS 11
+
+- **Nền ROM mới (crDroid 7 / Android 11)**: nhiều tùy biến giao diện, thanh trạng thái, cử chỉ, font/icon/QS tile phong phú hơn LineageOS thuần, vẫn giữ userspace 32-bit `arm` + kernel 64-bit `arm64` và nằm gọn trong phân vùng gốc **3.0 GB `/system`** (không cần chia lại `VENDOR`).
+- **Branding & Kernel riêng (`customize_rom.py`)**:
+  - Tự đặt tên ROM (`NovaOS`), phiên bản (`v1.0`), maintainer qua `vendor/lineage/config/common.mk` và `vendor/extra/product.mk` (`ro.novaos.*`).
+  - Biên dịch lại **Kernel Exynos 7870 3.18** bằng GCC 4.9 với tag `NovaKernel-7870`, đặt mặc định I/O scheduler **`noop`** ngay từ `defconfig` và bật **`CONFIG_BPF_JIT=y`**.
+- **Tối ưu mượt & tiết kiệm RAM cho 3 GB RAM**:
+  1. Bật **ZRAM 1.5 GB nén LZ4** (`swappiness=100`, `page-cluster=0`, `vfs_cache_pressure=80`).
   2. Tinh chỉnh **Interactive Governor** (`hispeed_freq=1144000`, `go_hispeed_load=70`, `boostpulse_duration=40000`).
-  3. Tối ưu **eMMC Flash** (`scheduler=noop`, `read_ahead_kb=128`, tắt `iostats`).
-  4. Tối ưu **SurfaceFlinger & LMKD** (tắt blur, `latch_unsignaled=1`, `lmk.kill_heaviest_task=true`).
-  5. Hardening `ro.adb.secure=1` cho nhu cầu dùng hằng ngày.
+  3. Tối ưu **eMMC Flash** (`scheduler=noop`, `read_ahead_kb=128`, tắt `iostats` & `add_random`).
+  4. Tắt **GPU background blur** (`TARGET_DISABLE_BLUR := true`), bật `debug.sf.latch_unsignaled=1`, `persist.sys.ui.hw=true`, và tinh chỉnh **LMKD** (`ro.lmk.kill_heaviest_task=true`).
+  5. Tích hợp sẵn **MindTheGapps 32-bit (`rho`)**, gỡ app thừa (`Email`, `Exchange2`, `Backgrounds`, `Eleven`, `Etar`, `Jelly`, `Seedvault`, `crDroidMusic`, `MatLog`), bật cử chỉ Pixel, icon tròn và animation `0.75x`.
+  6. Hardening `ro.adb.secure=1` cho sử dụng hằng ngày.
 
 ---
 
-## Bước 1: Đưa thư mục `d:\rom` lên GitHub (**BẮT BUỘC chọn Public repo**)
+## Khắc phục triệt để lỗi sập Runner (OOM) từ bản build cũ
 
-> **Quan trọng**: Phải tạo repo ở chế độ **Public** để GitHub Actions cấp runner **4 vCPU + 16 GB RAM** và **miễn phí không giới hạn phút chạy** (repo Private chỉ có 2 vCPU / 8 GB RAM và sẽ hết quota/OOM).
+Lần build LineageOS 18.1 trước trên nhánh `main` (`run 48959042981`) bị GitHub Actions ngắt sau ~3.5 giờ (*"The hosted runner lost communication with the server"*) do 4 tiến trình Java/Soong cùng chạy `-j4` với `-Xmx6g` trên runner 16 GB RAM + 4 GB swap gây tràn bộ nhớ (OOM killer đá văng tiến trình runner).
 
-1. Tạo một repository mới (trống, **Public**) trên GitHub, ví dụ `https://github.com/<ten-cua-ban>/on7xelte-pixel-rom`.
-2. Trên PowerShell tại `d:\rom`:
+Workflow mới [build-novaos.yml](.github/workflows/build-novaos.yml) khắc phục bằng 6 lớp bảo vệ:
+1. Bảo vệ tiến trình `Runner.Listener` và `Runner.Worker` khỏi Linux OOM killer (`oom_score_adj = -900`).
+2. Tăng **Swap lên 8 GB** (`swap-size-mb: 8192`).
+3. Giới hạn JVM heap **`_JAVA_OPTIONS="-Xmx4g"`** và compile **`mka bacon -j3`** (chừa 1 vCPU + headroom RAM cho swap & GitHub Runner).
+4. Mặc định **`dexpreopt_mode: boot_and_system_server`** (chỉ preopt boot image & `system_server`, vừa giảm mạnh RAM/ổ cứng lúc build vừa giữ máy boot nhanh).
+5. Bỏ tải prebuilt macOS/MIPS ngay lúc `repo init -g default,-darwin,-mips,-notdefault` và dọn sạch `.repo`, `.git`, `cts`, `test/vts*` trước khi build.
+6. Có **watchdog log** in dung lượng đĩa & RAM/Swap mỗi 5 phút để theo dõi trực tiếp.
+
+---
+
+## Bước 1: Kiểm tra & Bấm Build trên GitHub Actions
+
+1. Mở repo trên GitHub → tab **Actions**.
+2. Kiểm tra workflow **Validate NovaOS Config** chạy tự động trên nhánh `novaos-a11` báo xanh (unit test + `git ls-remote` toàn bộ upstream + dry-run 2x trên upstream thật).
+3. Chọn workflow **Build NovaOS 11 ROM (SM-G610F)** → bấm **Run workflow**:
+   - **Use workflow from**: chọn nhánh **`novaos-a11`** (quan trọng!).
+   - Có thể tùy chỉnh `rom_name` (`NovaOS`), `rom_version` (`1.0`), `kernel_tag` (`NovaKernel-7870`), `include_gapps` (`true`), `debloat` (`true`), `build_variant` (`userdebug`), `dexpreopt_mode` (`boot_and_system_server`).
+4. Sau khi build xong (~3.5 – 5 giờ), vào mục **Releases** để tải:
+   - `NovaOS-11.0-*-on7xelte-v1.0.zip`
+   - `NovaOS-11.0-*-on7xelte-v1.0.zip.sha256sum`
+   - `build_info.txt`
+
+---
+
+## Bước 2: Flash lên `SM-G610F` & Kiểm tra sau khi boot
+
+1. **Giữ an toàn IMEI/EFS**: thư mục `backups/` đã có sẵn bản backup `efs.img`, `cpefs.img`, `boot.img` (nếu cần backup lại, chạy `.\scripts\backup_efs_and_boot.ps1`).
+2. Cắm điện thoại đang ở **TWRP** vào PC và đẩy ROM vào máy:
    ```powershell
-   cd d:\rom
-   git remote add origin https://github.com/<ten-cua-ban>/on7xelte-pixel-rom.git
-   git push -u origin main
+   .\scripts\flash_rom.ps1 -RomZip "C:\Users\<TenBan>\Downloads\NovaOS-11.0-xxxxxxxx-on7xelte-v1.0.zip"
    ```
-
----
-
-## Bước 2: Chạy Build ROM trên GitHub Actions
-
-1. Mở repo trên GitHub → vào tab **Actions**.
-2. Kiểm tra workflow **Validate ROM Config** tự chạy trong ~1 phút báo xanh (xác nhận toàn bộ link upstream & patch khớp 100%).
-3. Chọn workflow **Build Pure-Pixel Android 11 ROM (SM-G610F)** → bấm **Run workflow**:
-   - Giữ nguyên mặc định (`include_gapps: true`, `debloat_lineage: true`, `build_variant: userdebug`, `skip_dexpreopt: false`).
-4. Chờ khoảng **3.5 – 5 giờ**. Khi hoàn tất, vào mục **Releases** ở bên phải trang chủ repo để tải:
-   - `lineage-18.1-*-on7xelte.zip`
-   - `lineage-18.1-*-on7xelte.zip.sha256sum`
-
-*(Mẹo: nếu không may runner báo hết ổ cứng hoặc chạm mốc 6 tiếng, chạy lại workflow với tùy chọn `skip_dexpreopt: true`.)*
-
----
-
-## Bước 3: Backup EFS & Flash vào `SM-G610F`
-
-1. Cắm điện thoại đang ở **TWRP 3.6.2** vào máy tính, mở PowerShell tại `d:\rom`:
-   ```powershell
-   # 1. BẮT BUỘC: Backup EFS/IMEI và Boot trước khi làm bất kỳ thao tác xóa nào
-   .\scripts\backup_efs_and_boot.ps1
-
-   # 2. Kiểm tra checksum và đẩy ROM sang /sdcard/
-   .\scripts\flash_rom.ps1 -RomZip "C:\Users\<TenBan>\Downloads\lineage-18.1-xxxxxxxx-UNOFFICIAL-on7xelte.zip"
-   ```
-2. Làm theo hướng dẫn Wipe (`Dalvik/ART Cache`, `System`, `Data`, `Cache`) & Install trên màn hình TWRP.
-3. Khi máy boot vào Android 11, đăng nhập Google và cài thêm những app Google thuần bạn cần từ Play Store (ví dụ **Gboard**, **Google Phone**, **Google Messages**, **Clock**, **Lawnchair / Pixel Launcher**).
-4. Bật **USB Debugging** trong Developer Options rồi chạy kiểm tra toàn bộ thông số mượt:
+3. Trong TWRP: **Wipe** (`Dalvik / ART Cache`, `System`, `Data`, `Cache`) → **Install** file `.zip` → **Reboot System** (lần đầu boot ~3–5 phút).
+4. Sau khi vào Android 11, bật **USB Debugging** và chạy kiểm tra toàn bộ thông số NovaOS:
    ```powershell
    .\scripts\verify_device.ps1
    ```
