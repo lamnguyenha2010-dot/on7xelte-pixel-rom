@@ -55,10 +55,39 @@ jobs:
             echo "::warning::Detected less than 12 GiB RAM (${TOTAL_RAM_GB} GiB). Private GitHub repos only get 2 vCPU / 8 GiB RAM and may fail with OOM. Make sure this repository is PUBLIC for 4 vCPU / 16 GiB RAM!"
           fi
 
-      - name: Maximize build disk space and enable 8GB swap
+      - name: Install LineageOS 18.1 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
+            lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev \
+            libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
+            squashfs-tools xsltproc yasm zip zlib1g-dev \
+            python-is-python3 python3 openjdk-11-jdk ca-certificates
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod a+x /usr/local/bin/repo
+          repo --version
+
+      - name: Pre-LVM runner cleanup for extra ROM space
+        run: |
+          sudo rm -rf \
+            /usr/local/share/boost \
+            /usr/share/swift \
+            /usr/share/miniconda \
+            /opt/az \
+            /usr/local/aws-cli \
+            /usr/local/julia* \
+            /opt/google/chrome \
+            /opt/microsoft/msedge \
+            /usr/lib/firefox || true
+
+      - name: Maximize build disk space and enable 4GB swap
         uses: easimon/maximize-build-space@v10
         with:
-          root-reserve-mb: 512
+          root-reserve-mb: 2048
           temp-reserve-mb: 100
           swap-size-mb: 4096
           build-mount-path: /rom
@@ -70,25 +99,13 @@ jobs:
 
       - name: Check disk space and swap
         run: |
-          df -h /rom
+          mkdir -p /rom/_tmp
+          df -h / /rom
           free -h
-
-      - name: Install LineageOS 18.1 build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
-            git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
-            lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev \
-            libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
-            squashfs-tools xsltproc yasm zip zlib1g-dev \
-            python-is-python3 python3 openjdk-11-jdk ca-certificates
-          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
-          sudo chmod a+x /usr/local/bin/repo
-          repo --version
 
       - name: Initialize repo and shallow-sync LineageOS 18.1 + on7xelte
         run: |
+          export TMPDIR="/rom/_tmp"
           git config --global user.name "PixelBuilder"
           git config --global user.email "builder@on7xelte.local"
           git config --global color.ui false
@@ -136,6 +153,7 @@ jobs:
         shell: bash
         run: |
           set -eo pipefail
+          export TMPDIR="/rom/_tmp"
           export _JAVA_OPTIONS="-Xmx6g"
           export WITH_GAPPS="${{ inputs.include_gapps }}"
           export BUILD_USERNAME="pixel"
@@ -152,6 +170,7 @@ jobs:
         id: pkg
         run: |
           set -euo pipefail
+          export TMPDIR="/rom/_tmp"
           OUT_DIR="/rom/out/target/product/on7xelte"
           ROM_ZIP=$(ls -1 "${OUT_DIR}"/lineage-18.1-*-on7xelte.zip | head -n 1)
           if [ ! -f "${ROM_ZIP}" ]; then
@@ -161,7 +180,7 @@ jobs:
 
           # Check raw/uncompressed system.img size fits stock 3,072,000,000 byte partition
           SYSTEM_IMG="${OUT_DIR}/system.img"
-          RAW_IMG="/tmp/system_raw.img"
+          RAW_IMG="/rom/_tmp/system_raw.img"
           MAX_SYS_BYTES=3072000000
           if [ -f "${SYSTEM_IMG}" ]; then
             SIMG2IMG="${OUT_DIR}/../../../host/linux-x86/bin/simg2img"
@@ -179,7 +198,7 @@ jobs:
             fi
           fi
 
-          STAGE_DIR="/tmp/release_assets"
+          STAGE_DIR="/rom/_tmp/release_assets"
           mkdir -p "${STAGE_DIR}"
           cp "${ROM_ZIP}" "${STAGE_DIR}/"
           ZIP_NAME=$(basename "${ROM_ZIP}")
@@ -223,14 +242,14 @@ jobs:
         with:
           tag_name: ${{ steps.pkg.outputs.tag }}
           name: "SM-G610F Pure-Pixel Android 11 (${{ steps.pkg.outputs.tag }})"
-          body_path: /tmp/release_assets/build_info.txt
+          body_path: /rom/_tmp/release_assets/build_info.txt
           files: |
-            /tmp/release_assets/*.zip
-            /tmp/release_assets/*.sha256sum
-            /tmp/release_assets/build_info.txt
+            /rom/_tmp/release_assets/*.zip
+            /rom/_tmp/release_assets/*.sha256sum
+            /rom/_tmp/release_assets/build_info.txt
 
       - name: Final disk and memory diagnostics
         if: always()
         run: |
-          df -h /rom || df -h
+          df -h / /rom || df -h
           free -h
