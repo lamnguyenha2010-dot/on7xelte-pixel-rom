@@ -133,9 +133,18 @@ jobs:
           sudo chmod a+x /usr/local/bin/repo
           repo --version
 
-      - name: Pre-LVM runner cleanup for extra ROM space
+      - name: Prepare build storage (/rom) and 8GB swap (single-disk native or dual-disk LVM)
         run: |
+          set -euo pipefail
+          echo "=== Storage BEFORE cleanup ==="
+          df -h
+          free -h
+
           sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
             /usr/local/share/boost \
             /usr/share/swift \
             /usr/share/miniconda \
@@ -145,25 +154,74 @@ jobs:
             /opt/google/chrome \
             /opt/microsoft/msedge \
             /usr/lib/firefox || true
+          sudo docker image prune --all --force || true
 
-      - name: Maximize build disk space and enable 8GB swap
-        uses: easimon/maximize-build-space@v10
-        with:
-          root-reserve-mb: 2048
-          temp-reserve-mb: 100
-          swap-size-mb: 8192
-          build-mount-path: /rom
-          remove-dotnet: 'true'
-          remove-android: 'true'
-          remove-haskell: 'true'
-          remove-codeql: 'true'
-          remove-docker-images: 'true'
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile /swapfile
+
+          ROOT_DEV=$(stat -c '%d' /)
+          MNT_DEV=$(stat -c '%d' /mnt)
+          echo "Device IDs: /=${ROOT_DEV}, /mnt=${MNT_DEV}"
+
+          if [ "${ROOT_DEV}" = "${MNT_DEV}" ]; then
+            echo "Detected single-disk runner: using native ext4 /rom and /swapfile (zero loopback overhead)"
+            (sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192 status=none)
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+            sudo mkdir -p /rom
+            sudo chown -R runner:runner /rom
+          else
+            echo "Detected dual-disk runner: combining / (4GB reserve) and /mnt (512MB reserve) via LVM"
+            ROOT_FREE_KB=$(df --block-size=1024 --output=avail / | tail -1 | tr -d ' ')
+            MNT_FREE_KB=$(df --block-size=1024 --output=avail /mnt | tail -1 | tr -d ' ')
+            ROOT_RESERVE_KB=$((4096 * 1024))
+            MNT_RESERVE_KB=$((512 * 1024))
+            PVS=()
+
+            if [ "${ROOT_FREE_KB}" -gt $((ROOT_RESERVE_KB + 4 * 1024 * 1024)) ]; then
+              ROOT_LVM_BYTES=$(((ROOT_FREE_KB - ROOT_RESERVE_KB) * 1024))
+              sudo fallocate -z -l "${ROOT_LVM_BYTES}" /pv.img
+              ROOT_LOOP=$(sudo losetup --find --show /pv.img)
+              sudo pvcreate -f "${ROOT_LOOP}"
+              PVS+=("${ROOT_LOOP}")
+            fi
+            if [ "${MNT_FREE_KB}" -gt $((MNT_RESERVE_KB + 4 * 1024 * 1024)) ]; then
+              MNT_LVM_BYTES=$(((MNT_FREE_KB - MNT_RESERVE_KB) * 1024))
+              sudo fallocate -z -l "${MNT_LVM_BYTES}" /mnt/tmp-pv.img
+              MNT_LOOP=$(sudo losetup --find --show /mnt/tmp-pv.img)
+              sudo pvcreate -f "${MNT_LOOP}"
+              PVS+=("${MNT_LOOP}")
+            fi
+
+            sudo vgcreate buildvg "${PVS[@]}"
+            sudo lvcreate -L 8192M -n swap buildvg
+            sudo mkswap /dev/mapper/buildvg-swap
+            sudo swapon /dev/mapper/buildvg-swap
+            sudo lvcreate -l 100%FREE -n buildlv buildvg
+            sudo mkfs.ext4 -Enodiscard -m0 /dev/mapper/buildvg-buildlv
+            sudo mkdir -p /rom
+            sudo mount /dev/mapper/buildvg-buildlv /rom
+            sudo chown -R runner:runner /rom
+          fi
 
       - name: Check disk space and swap
         run: |
+          set -euo pipefail
           mkdir -p /rom/_tmp
           df -h / /rom
           free -h
+          ROOT_AVAIL_MB=$(df -m --output=avail / | tail -1 | tr -d ' ')
+          ROM_AVAIL_MB=$(df -m --output=avail /rom | tail -1 | tr -d ' ')
+          echo "Verified free space: /=${ROOT_AVAIL_MB} MiB, /rom=${ROM_AVAIL_MB} MiB"
+          if [ "${ROOT_AVAIL_MB}" -lt 3000 ]; then
+            echo "::error::Root filesystem / has only ${ROOT_AVAIL_MB} MiB free (minimum 3000 MiB required)!"
+            exit 1
+          fi
+          if [ "${ROM_AVAIL_MB}" -lt 85000 ]; then
+            echo "::error::Build path /rom has only ${ROM_AVAIL_MB} MiB free (minimum 85000 MiB required)!"
+            exit 1
+          fi
 
       - name: Initialize repo and shallow-sync crDroid 11.0 + on7xelte
         run: |
@@ -171,6 +229,8 @@ jobs:
           git config --global user.name "NovaBuilder"
           git config --global user.email "builder@novaos.local"
           git config --global color.ui false
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 60
 
           cd /rom
           repo init -u https://github.com/crdroidandroid/android.git -b 11.0 --depth=1 --no-repo-verify -g default,-darwin,-mips,-notdefault
@@ -182,7 +242,8 @@ jobs:
             grep -v 'vendor/gapps\|gitlab-mtg' "${GITHUB_WORKSPACE}/manifests/novaos_on7xelte.xml" > .repo/local_manifests/novaos_on7xelte.xml
           fi
 
-          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j8
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j8 \
+            || repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j4
 
       - name: Reclaim pre-build disk space (.repo, .git, non-Linux prebuilts, CTS/VTS)
         run: |
@@ -226,7 +287,7 @@ jobs:
           (
             while true; do
               sleep 300
-              echo "[WATCHDOG $(date -u +%H:%M:%S)] $(df -h /rom | awk 'NR==2{print "disk_avail="$4" used="$5}') | $(free -m | awk '/Mem:/{print "ram_used="$3"MB/"$2"MB"} /Swap:/{print "swap_used="$3"MB/"$2"MB"}' | tr '\n' ' ')"
+              echo "[WATCHDOG $(date -u +%H:%M:%S)] root=$(df -h / | awk 'NR==2{print $4"("$5")"}') rom=$(df -h /rom | awk 'NR==2{print $4"("$5")"}') | $(free -m | awk '/Mem:/{print "ram="$3"/"$2"MB"} /Swap:/{print "swap="$3"/"$2"MB"}' | tr '\n' ' ')"
             done
           ) &
           WATCHDOG_PID=$!
