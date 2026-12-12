@@ -1,0 +1,236 @@
+name: Build Pure-Pixel Android 11 ROM (SM-G610F)
+
+on:
+  workflow_dispatch:
+    inputs:
+      include_gapps:
+        description: 'Bake MindTheGapps 32-bit ARM Android 11 inline'
+        type: boolean
+        required: true
+        default: true
+      debloat_lineage:
+        description: 'Remove redundant Lineage apps for Pure-Pixel experience'
+        type: boolean
+        required: true
+        default: true
+      build_variant:
+        description: 'Build variant (userdebug recommended for ADB verify)'
+        type: choice
+        required: true
+        default: 'userdebug'
+        options:
+          - userdebug
+          - user
+      skip_dexpreopt:
+        description: 'Emergency toggle: skip dexpreopt only if runner hits disk/time limits'
+        type: boolean
+        required: true
+        default: false
+      release_tag:
+        description: 'Custom GitHub Release tag (optional, auto-generated if blank)'
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-rom:
+    name: Build LineageOS 18.1 Pure-Pixel (on7xelte)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout configuration repository
+        uses: actions/checkout@v4
+
+      - name: Verify runner resources (Public repo check)
+        run: |
+          TOTAL_RAM_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
+          TOTAL_RAM_GB=$((TOTAL_RAM_KB / 1024 / 1024))
+          CPU_COUNT=$(nproc)
+          echo "Detected CPU cores: ${CPU_COUNT}, RAM: ~${TOTAL_RAM_GB} GiB"
+          if [ "${TOTAL_RAM_GB}" -lt 12 ]; then
+            echo "::warning::Detected less than 12 GiB RAM (${TOTAL_RAM_GB} GiB). Private GitHub repos only get 2 vCPU / 8 GiB RAM and may fail with OOM. Make sure this repository is PUBLIC for 4 vCPU / 16 GiB RAM!"
+          fi
+
+      - name: Maximize build disk space and enable 8GB swap
+        uses: easimon/maximize-build-space@v10
+        with:
+          root-reserve-mb: 512
+          temp-reserve-mb: 100
+          swap-size-mb: 4096
+          build-mount-path: /rom
+          remove-dotnet: 'true'
+          remove-android: 'true'
+          remove-haskell: 'true'
+          remove-codeql: 'true'
+          remove-docker-images: 'true'
+
+      - name: Check disk space and swap
+        run: |
+          df -h /rom
+          free -h
+
+      - name: Install LineageOS 18.1 build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
+            lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev \
+            libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
+            squashfs-tools xsltproc yasm zip zlib1g-dev \
+            python-is-python3 python3 openjdk-11-jdk ca-certificates
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod a+x /usr/local/bin/repo
+          repo --version
+
+      - name: Initialize repo and shallow-sync LineageOS 18.1 + on7xelte
+        run: |
+          git config --global user.name "PixelBuilder"
+          git config --global user.email "builder@on7xelte.local"
+          git config --global color.ui false
+
+          cd /rom
+          repo init -u https://github.com/LineageOS/android.git -b lineage-18.1 --depth=1 --no-repo-verify
+          mkdir -p .repo/local_manifests
+
+          if [ "${{ inputs.include_gapps }}" = "true" ]; then
+            cp "${GITHUB_WORKSPACE}/manifests/on7xelte_pixel.xml" .repo/local_manifests/on7xelte_pixel.xml
+          else
+            grep -v 'vendor/gapps\|gitlab-mtg' "${GITHUB_WORKSPACE}/manifests/on7xelte_pixel.xml" > .repo/local_manifests/on7xelte_pixel.xml
+          fi
+
+          repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j8
+
+      - name: Reclaim pre-build disk space (.repo and non-Linux prebuilts)
+        run: |
+          echo "=== Disk usage BEFORE cleanup ==="
+          df -h /rom
+          rm -rf /rom/.repo
+          find /rom -maxdepth 5 -name ".git" -exec rm -rf {} +
+          rm -rf /rom/prebuilts/*/darwin-x86 /rom/prebuilts/*/*/darwin-x86
+          rm -rf /rom/prebuilts/sdk/tools/darwin /rom/prebuilts/sdk/tools/windows
+          if [ -d /rom/vendor/gapps ]; then
+            rm -rf /rom/vendor/gapps/arm64 /rom/vendor/gapps/x86
+          fi
+          echo "=== Disk usage AFTER cleanup ==="
+          df -h /rom
+
+      - name: Apply Pure-Pixel and Exynos 7870 smoothness patches
+        run: |
+          python3 "${GITHUB_WORKSPACE}/scripts/apply_patches.py" \
+            --rom-root /rom \
+            --with-gapps "${{ inputs.include_gapps }}" \
+            --debloat "${{ inputs.debloat_lineage }}"
+
+          if [ "${{ inputs.skip_dexpreopt }}" = "true" ]; then
+            echo "" >> /rom/device/samsung/on7xelte/BoardConfig.mk
+            echo "WITH_DEXPREOPT := false" >> /rom/device/samsung/on7xelte/BoardConfig.mk
+            echo "[INFO] Disabled dexpreopt as requested via skip_dexpreopt=true"
+          fi
+
+      - name: Compile LineageOS 18.1 Pure-Pixel for on7xelte
+        shell: bash
+        run: |
+          set -eo pipefail
+          export _JAVA_OPTIONS="-Xmx6g"
+          export WITH_GAPPS="${{ inputs.include_gapps }}"
+          export BUILD_USERNAME="pixel"
+          export BUILD_HOSTNAME="on7xelte"
+          export LC_ALL=C
+
+          cd /rom
+          set +u
+          source build/envsetup.sh
+          lunch "lineage_on7xelte-${{ inputs.build_variant }}"
+          mka bacon -j"$(nproc)"
+
+      - name: Verify system.img size, checksum, and package release artifacts
+        id: pkg
+        run: |
+          set -euo pipefail
+          OUT_DIR="/rom/out/target/product/on7xelte"
+          ROM_ZIP=$(ls -1 "${OUT_DIR}"/lineage-18.1-*-on7xelte.zip | head -n 1)
+          if [ ! -f "${ROM_ZIP}" ]; then
+            echo "::error::Compiled ROM ZIP not found in ${OUT_DIR}"
+            exit 1
+          fi
+
+          # Check raw/uncompressed system.img size fits stock 3,072,000,000 byte partition
+          SYSTEM_IMG="${OUT_DIR}/system.img"
+          RAW_IMG="/tmp/system_raw.img"
+          MAX_SYS_BYTES=3072000000
+          if [ -f "${SYSTEM_IMG}" ]; then
+            SIMG2IMG="${OUT_DIR}/../../../host/linux-x86/bin/simg2img"
+            if [ -x "${SIMG2IMG}" ] && file "${SYSTEM_IMG}" | grep -qi "sparse"; then
+              "${SIMG2IMG}" "${SYSTEM_IMG}" "${RAW_IMG}"
+              SYS_BYTES=$(stat -c '%s' "${RAW_IMG}")
+              rm -f "${RAW_IMG}"
+            else
+              SYS_BYTES=$(stat -c '%s' "${SYSTEM_IMG}")
+            fi
+            echo "Uncompressed system.img size: ${SYS_BYTES} bytes (limit: ${MAX_SYS_BYTES} bytes)"
+            if [ "${SYS_BYTES}" -gt "${MAX_SYS_BYTES}" ]; then
+              echo "::error::system.img (${SYS_BYTES} bytes) exceeds SM-G610F SYSTEM partition (${MAX_SYS_BYTES} bytes)!"
+              exit 1
+            fi
+          fi
+
+          STAGE_DIR="/tmp/release_assets"
+          mkdir -p "${STAGE_DIR}"
+          cp "${ROM_ZIP}" "${STAGE_DIR}/"
+          ZIP_NAME=$(basename "${ROM_ZIP}")
+          (cd "${STAGE_DIR}" && sha256sum "${ZIP_NAME}" > "${ZIP_NAME}.sha256sum")
+
+          ZIP_SIZE_MB=$(du -m "${STAGE_DIR}/${ZIP_NAME}" | awk '{print $1}')
+          ZIP_SHA256=$(awk '{print $1}' "${STAGE_DIR}/${ZIP_NAME}.sha256sum")
+
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="on7xelte-a11-pixel-$(date -u +%Y%m%d)-${{ github.run_number }}"
+          fi
+
+          cat > "${STAGE_DIR}/build_info.txt" <<EOF
+          Device: Samsung Galaxy J7 Prime (SM-G610F / on7xelte)
+          Base ROM: LineageOS 18.1 (Android 11) + DevOtag eleven tree
+          Release Tag: ${TAG}
+          Build Variant: ${{ inputs.build_variant }}
+          Inline GApps (MindTheGapps ARM rho): ${{ inputs.include_gapps }}
+          Lineage Debloat: ${{ inputs.debloat_lineage }}
+          Skip Dexpreopt: ${{ inputs.skip_dexpreopt }}
+          ZIP Filename: ${ZIP_NAME}
+          ZIP Size: ${ZIP_SIZE_MB} MiB
+          SHA256: ${ZIP_SHA256}
+          Applied Optimizations:
+            - ZRAM 1.5 GiB (LZ4, swappiness=100, page-cluster=0)
+            - Interactive governor (hispeed_freq=1144000, go_hispeed_load=70, boostpulse=40ms)
+            - eMMC I/O (noop scheduler, read_ahead_kb=128)
+            - SurfaceFlinger blur off + latch_unsignaled=1 + LMKD minfree tuning
+            - Gesture navigation default, circular Pixel icons, 0.75x animation scale
+            - ADB secure=1 hardened for daily use
+          EOF
+
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "zip_name=${ZIP_NAME}" >> "${GITHUB_OUTPUT}"
+          df -h /rom
+
+      - name: Publish ROM ZIP to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.pkg.outputs.tag }}
+          name: "SM-G610F Pure-Pixel Android 11 (${{ steps.pkg.outputs.tag }})"
+          body_path: /tmp/release_assets/build_info.txt
+          files: |
+            /tmp/release_assets/*.zip
+            /tmp/release_assets/*.sha256sum
+            /tmp/release_assets/build_info.txt
+
+      - name: Final disk and memory diagnostics
+        if: always()
+        run: |
+          df -h /rom || df -h
+          free -h

@@ -1,0 +1,8 @@
+backups/
+out/
+*.zip
+*.img
+*.sha256sum
+_test_patch_tmp/
+__pycache__/
+*.pyc

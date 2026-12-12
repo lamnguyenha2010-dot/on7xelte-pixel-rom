@@ -1,0 +1,52 @@
+name: Validate ROM Config
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  validate:
+    name: Validate Manifest, Patch Script & Upstream Trees
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate manifest XML and Python syntax
+        run: |
+          python3 -m py_compile scripts/apply_patches.py
+          python3 -c "import xml.etree.ElementTree as ET; ET.parse('manifests/on7xelte_pixel.xml'); print('Manifest XML valid')"
+
+      - name: Check upstream repository accessibility
+        run: |
+          for repo in \
+            "https://github.com/LineageOS/android.git" \
+            "https://github.com/DevOtag-Open-Source/android_device_samsung_on7xelte.git" \
+            "https://github.com/DevOtag-Open-Source/android_vendor_samsung_on7xelte.git" \
+            "https://github.com/DevOtag-Open-Source/android_kernel_samsung_exynos7870.git" \
+            "https://github.com/LineageOS/android_hardware_samsung.git" \
+            "https://gitlab.com/MindTheGapps/vendor_gapps.git"; do
+            echo "Checking $repo ..."
+            git ls-remote --heads "$repo" > /dev/null
+          done
+
+      - name: Dry-run apply_patches.py against real upstream trees (2x idempotency test)
+        run: |
+          mkdir -p /tmp/dryrun/device/samsung /tmp/dryrun/vendor
+          git clone --depth=1 -b eleven https://github.com/DevOtag-Open-Source/android_device_samsung_on7xelte.git /tmp/dryrun/device/samsung/on7xelte
+          git clone --depth=1 -b lineage-18.1 https://github.com/LineageOS/android_vendor_lineage.git /tmp/dryrun/vendor/lineage
+
+          echo "=== Run 1 ==="
+          python3 scripts/apply_patches.py --rom-root /tmp/dryrun --with-gapps true --debloat true
+
+          echo "=== Run 2 (Idempotency) ==="
+          python3 scripts/apply_patches.py --rom-root /tmp/dryrun --with-gapps true --debloat true
+
+          echo "=== Resulting device tree diff ==="
+          git -C /tmp/dryrun/device/samsung/on7xelte diff
+          echo "=== Resulting vendor/lineage diff ==="
+          git -C /tmp/dryrun/vendor/lineage diff
