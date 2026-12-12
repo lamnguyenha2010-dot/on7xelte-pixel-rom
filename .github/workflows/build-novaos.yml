@@ -121,7 +121,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
+            bc bison build-essential curl flex g++-multilib gcc-multilib \
             git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
             lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev \
             libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
@@ -192,6 +192,7 @@ jobs:
           find /rom -maxdepth 5 -name ".git" -exec rm -rf {} +
           rm -rf /rom/prebuilts/*/darwin-x86 /rom/prebuilts/*/*/darwin-x86
           rm -rf /rom/prebuilts/sdk/tools/darwin /rom/prebuilts/sdk/tools/windows
+          rm -rf /rom/prebuilts/android-emulator /rom/prebuilts/qemu-kernel /rom/prebuilts/go/darwin-x86 /rom/prebuilts/jdk/*/darwin-x86
           rm -rf /rom/cts /rom/developers /rom/docs /rom/test/vts /rom/test/vts-testcase
           if [ -d /rom/vendor/gapps ]; then
             rm -rf /rom/vendor/gapps/arm64 /rom/vendor/gapps/x86
@@ -234,6 +235,10 @@ jobs:
           cd /rom
           set +u
           source build/envsetup.sh
+          export USE_CCACHE=0
+          unset CCACHE_EXEC
+          export GLOBAL_THINLTO=false
+          export USE_THINLTO_CACHE=false
           lunch "lineage_on7xelte-${BUILD_VARIANT}"
           mka bacon -j3
 

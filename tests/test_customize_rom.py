@@ -252,6 +252,7 @@ class CustomizeRomTests(unittest.TestCase):
             self.assertIn("PRODUCT_MODEL := SM-G610F", snapshot["lineage_mk"])
             self.assertIn("TARGET_DISABLE_BLUR := true", snapshot["lineage_mk"])
             self.assertIn("TARGET_EXCLUDES_AUDIOFX := true", snapshot["lineage_mk"])
+            self.assertIn("PRODUCT_SHIPPING_API_LEVEL := 23", snapshot["lineage_mk"])
             self.assertIn("vendor/gapps/arm/arm-vendor.mk", snapshot["lineage_mk"])
 
             self.assertIn("TARGET_KERNEL_CLANG_COMPILE := false", snapshot["board_config"])

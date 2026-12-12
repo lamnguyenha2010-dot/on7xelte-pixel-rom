@@ -377,6 +377,14 @@ def patch_device_makefiles(
         )
         mk_changed = True
 
+    if "PRODUCT_SHIPPING_API_LEVEL :=" not in mk_text:
+        mk_text = (
+            mk_text.rstrip("\n")
+            + "\n\n# Required by crDroid 11 soong_config.mk (SM-G610F launched on Android 6.0.1 / API 23)\n"
+            + "PRODUCT_SHIPPING_API_LEVEL := 23\n"
+        )
+        mk_changed = True
+
     gapps_marker = "vendor/gapps/arm/arm-vendor.mk"
     if with_gapps and gapps_marker not in mk_text:
         mk_text = (
