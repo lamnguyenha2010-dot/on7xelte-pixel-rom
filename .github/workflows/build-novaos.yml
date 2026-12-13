@@ -122,18 +122,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential curl flex g++-multilib gcc-multilib \
-            git gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
+            git git-lfs gnupg gperf imagemagick lib32ncurses5-dev lib32readline-dev \
             lib32z1-dev liblz4-tool libncurses5 libncurses5-dev libsdl1.2-dev \
             libssl-dev libxml2 libxml2-utils lzop pngcrush rsync schedtool \
             squashfs-tools xsltproc yasm zip zlib1g-dev \
             python-is-python3 python3 openjdk-11-jdk ca-certificates
           sudo apt-get clean
           sudo rm -rf /var/lib/apt/lists/*
+          git lfs install --skip-repo
           sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
           sudo chmod a+x /usr/local/bin/repo
           repo --version
+          git lfs version
 
-      - name: Prepare build storage (/rom) and 8GB swap (single-disk native or dual-disk LVM)
+      - name: Prepare build storage (/rom) and 4GB swap (single-disk native or dual-disk LVM)
         run: |
           set -euo pipefail
           echo "=== Storage BEFORE cleanup ==="
@@ -164,8 +166,8 @@ jobs:
           echo "Device IDs: /=${ROOT_DEV}, /mnt=${MNT_DEV}"
 
           if [ "${ROOT_DEV}" = "${MNT_DEV}" ]; then
-            echo "Detected single-disk runner: using native ext4 /rom and /swapfile (zero loopback overhead)"
-            (sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192 status=none)
+            echo "Detected single-disk runner: using native ext4 /rom and 4GB /swapfile (zero loopback overhead)"
+            (sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096 status=none)
             sudo chmod 600 /swapfile
             sudo mkswap /swapfile
             sudo swapon /swapfile
@@ -195,7 +197,7 @@ jobs:
             fi
 
             sudo vgcreate buildvg "${PVS[@]}"
-            sudo lvcreate -L 8192M -n swap buildvg
+            sudo lvcreate -L 4096M -n swap buildvg
             sudo mkswap /dev/mapper/buildvg-swap
             sudo swapon /dev/mapper/buildvg-swap
             sudo lvcreate -l 100%FREE -n buildlv buildvg
@@ -244,6 +246,21 @@ jobs:
 
           repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j8 \
             || repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j4
+
+          # Explicitly fetch & verify Git LFS prebuilt APKs (e.g. chromium-webview) BEFORE removing .git
+          if [ -d /rom/external/chromium-webview/prebuilt/arm ]; then
+            git -C /rom/external/chromium-webview/prebuilt/arm lfs pull
+          fi
+          python3 -c '
+          import zipfile
+          from pathlib import Path
+          apk = Path("/rom/external/chromium-webview/prebuilt/arm/webview.apk")
+          if not apk.is_file() or apk.stat().st_size < 10_000_000:
+              raise SystemExit(f"Invalid webview.apk (Git LFS missing?): size={apk.stat().st_size if apk.is_file() else 0}")
+          with zipfile.ZipFile(apk) as z:
+              assert z.namelist(), "webview.apk zip is empty"
+          print(f"[OK] Verified real Git LFS webview.apk ({apk.stat().st_size // (1024 * 1024)} MiB)")
+          '
 
       - name: Reclaim pre-build disk space (.repo, .git, non-Linux & emulator prebuilts)
         run: |
@@ -318,6 +335,9 @@ jobs:
             ls -la "${OUT_DIR}" || true
             exit 1
           fi
+
+          # Free Soong intermediates (~30+ GB) so simg2img and release staging always have massive headroom
+          rm -rf /rom/out/soong/.intermediates || true
 
           # Check raw/uncompressed system.img size fits stock 3,072,000,000 byte partition
           SYSTEM_IMG="${OUT_DIR}/system.img"
