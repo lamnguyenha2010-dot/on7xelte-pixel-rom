@@ -147,6 +147,11 @@ jobs:
             /usr/local/lib/android \
             /opt/ghc \
             /opt/hostedtoolcache/CodeQL \
+            /opt/hostedtoolcache/go \
+            /opt/hostedtoolcache/Ruby \
+            /opt/hostedtoolcache/PyPy \
+            /opt/hostedtoolcache/Python \
+            /opt/hostedtoolcache/node \
             /usr/local/share/boost \
             /usr/share/swift \
             /usr/share/miniconda \
@@ -155,7 +160,30 @@ jobs:
             /usr/local/julia* \
             /opt/google/chrome \
             /opt/microsoft/msedge \
-            /usr/lib/firefox || true
+            /usr/lib/firefox \
+            /usr/lib/jvm/temurin-* \
+            /usr/lib/google-cloud-sdk \
+            /usr/local/share/chromium \
+            /usr/local/share/chromedriver* \
+            /usr/local/share/gecko_driver \
+            /usr/local/share/edge_driver \
+            /usr/local/share/powershell \
+            /opt/microsoft/powershell \
+            /usr/local/share/vcpkg \
+            /usr/share/gradle* \
+            /usr/share/apache-maven* \
+            /usr/share/sbt \
+            /usr/share/kotlinc \
+            /usr/local/lib/node_modules \
+            /opt/pipx \
+            /usr/share/rust \
+            /home/runner/.rustup \
+            /home/runner/.cargo \
+            /usr/lib/postgresql \
+            /usr/share/postgresql \
+            /usr/share/mysql* \
+            /opt/mssql-tools* \
+            /usr/local/graalvm* || true
           sudo docker image prune --all --force || true
 
           sudo swapoff -a || true
@@ -289,7 +317,7 @@ jobs:
             --debloat "${DEBLOAT}" \
             --dexpreopt-mode "${DEXPREOPT_MODE}"
 
-      - name: Compile NovaOS 11 for on7xelte (OOM-guarded)
+      - name: Compile NovaOS 11 for on7xelte (OOM-guarded, 2-stage disk-safe OTA)
         shell: bash
         run: |
           set -eo pipefail
@@ -318,7 +346,75 @@ jobs:
           export USE_THINLTO_CACHE=false
           lunch "lineage_on7xelte-${BUILD_VARIANT}" || exit 1
           set -eo pipefail
-          m -j4 bacon
+
+          echo "=== Stage 1/2: Compile target-files-package + OTA host tools ==="
+          m -j4 target-files-package \
+            out/host/linux-x86/bin/ota_from_target_files \
+            out/host/linux-x86/bin/brotli \
+            out/host/linux-x86/bin/simg2img \
+            out/host/linux-x86/framework/signapk.jar \
+            out/host/linux-x86/lib64/libconscrypt_openjdk_jni.so
+
+          echo "=== Disk usage AFTER Stage 1/2 (before reclaiming intermediates) ==="
+          df -h / /rom
+
+          TF_ZIP=$(ls -1 out/target/product/on7xelte/obj/PACKAGING/target_files_intermediates/*-target_files-*.zip 2>/dev/null | head -n 1 || true)
+          TF_DIR="${TF_ZIP%.zip}"
+          if [ -z "${TF_ZIP}" ] || [ ! -f "${TF_ZIP}" ] || [ ! -d "${TF_DIR}" ]; then
+            echo "::error::target-files-package output missing! TF_ZIP=${TF_ZIP} TF_DIR=${TF_DIR}"
+            ls -la out/target/product/on7xelte/obj/PACKAGING/target_files_intermediates/ || true
+            exit 1
+          fi
+
+          for req in \
+            out/host/linux-x86/bin/ota_from_target_files \
+            out/host/linux-x86/bin/brotli \
+            out/host/linux-x86/bin/simg2img \
+            out/host/linux-x86/framework/signapk.jar \
+            out/host/linux-x86/lib64/libconscrypt_openjdk_jni.so; do
+            if [ ! -e "${req}" ]; then
+              echo "::error::Required OTA packaging tool missing: ${req}"
+              exit 1
+            fi
+          done
+
+          echo "=== Reclaiming ~45GB of build intermediates before OTA ZIP signing ==="
+          rm -rf \
+            /rom/out/soong/.intermediates \
+            /rom/out/soong/.temp \
+            /rom/out/target/common \
+            /rom/out/target/product/on7xelte/symbols \
+            /rom/out/target/product/on7xelte/dex_bootjars \
+            /rom/out/target/product/on7xelte/obj/SHARED_LIBRARIES \
+            /rom/out/target/product/on7xelte/obj/STATIC_LIBRARIES \
+            /rom/out/target/product/on7xelte/obj/EXECUTABLES \
+            /rom/out/target/product/on7xelte/obj/APPS \
+            /rom/out/target/product/on7xelte/obj/JAVA_LIBRARIES \
+            /rom/out/target/product/on7xelte/obj/KERNEL_OBJ
+          mkdir -p /rom/_tmp /rom/out/soong/.temp
+
+          echo "=== Disk usage BEFORE Stage 2/2 (Package OTA) ==="
+          df -h / /rom
+
+          echo "=== Stage 2/2: Package & sign flashable OTA ZIP ==="
+          OTA_ZIP="out/target/product/on7xelte/${ROM_NAME}-11.0-$(date -u +%Y%m%d)-on7xelte-v${ROM_VERSION}.zip"
+          JDK_BIN=""
+          if [ -d "/rom/prebuilts/jdk/jdk11/linux-x86/bin" ]; then
+            JDK_BIN="/rom/prebuilts/jdk/jdk11/linux-x86/bin:"
+          fi
+          TMPDIR="/rom/_tmp" PATH="${JDK_BIN}out/host/linux-x86/bin:system/extras/ext4_utils:${PATH}" \
+            out/host/linux-x86/bin/ota_from_target_files \
+              --verbose \
+              --extracted_input_target_files "${TF_DIR}" \
+              --path out/host/linux-x86 \
+              --backup=true \
+              -k build/make/target/product/security/testkey \
+              --output_metadata_path out/target/product/on7xelte/ota_metadata \
+              "${TF_ZIP}" \
+              "${OTA_ZIP}"
+
+          ls -lh "${OTA_ZIP}"
+          rm -rf /rom/_tmp/tmp* /rom/out/soong/.temp/* || true
 
       - name: Verify system.img size, checksum, and package release artifacts
         id: pkg
@@ -341,10 +437,13 @@ jobs:
 
           # Check raw/uncompressed system.img size fits stock 3,072,000,000 byte partition
           SYSTEM_IMG="${OUT_DIR}/system.img"
+          if [ ! -f "${SYSTEM_IMG}" ]; then
+            SYSTEM_IMG=$(ls -1 "${OUT_DIR}"/obj/PACKAGING/target_files_intermediates/*/IMAGES/system.img 2>/dev/null | head -n 1 || true)
+          fi
           RAW_IMG="/rom/_tmp/system_raw.img"
           MAX_SYS_BYTES=3072000000
-          if [ -f "${SYSTEM_IMG}" ]; then
-            SIMG2IMG="${OUT_DIR}/../../../host/linux-x86/bin/simg2img"
+          if [ -n "${SYSTEM_IMG}" ] && [ -f "${SYSTEM_IMG}" ]; then
+            SIMG2IMG="/rom/out/host/linux-x86/bin/simg2img"
             if [ -x "${SIMG2IMG}" ] && file "${SYSTEM_IMG}" | grep -qi "sparse"; then
               "${SIMG2IMG}" "${SYSTEM_IMG}" "${RAW_IMG}"
               SYS_BYTES=$(stat -c '%s' "${RAW_IMG}")
