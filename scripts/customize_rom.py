@@ -53,37 +53,51 @@ def replace_line_exact(
 def patch_rom_branding(
     rom_root: Path, rom_name: str, rom_version: str, maintainer: str
 ) -> None:
-    """Apply NovaOS branding in vendor/lineage/config/common.mk and vendor/extra/product.mk."""
+    """Apply NovaOS branding in vendor/lineage/config/common.mk, bacon.mk, and vendor/extra/product.mk."""
     common_mk = rom_root / "vendor" / "lineage" / "config" / "common.mk"
     text = read_lf(common_mk)
 
-    target_lineage_ver = (
-        f"LINEAGE_VERSION := {rom_name}-$(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR)"
-        f"-$(shell date +%Y%m%d)-$(LINEAGE_BUILD)-v{rom_version}"
-    )
-    target_display_ver = (
-        f"LINEAGE_DISPLAY_VERSION := {rom_name}-$(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR)"
-        f"-$(LINEAGE_BUILD)-v{rom_version}"
-    )
+    if "LINEAGE_VERSION" not in text or "LINEAGE_DISPLAY_VERSION" not in text:
+        raise RuntimeError(f"Expected LINEAGE_VERSION & LINEAGE_DISPLAY_VERSION in {common_mk}")
 
-    changed = False
-    text, ch1 = replace_line_exact(
-        text, r"^LINEAGE_VERSION\s*:=.*$", target_lineage_ver, "LINEAGE_VERSION", common_mk
+    branding_block = (
+        "# NovaOS Custom Branding\n"
+        f"LINEAGE_VERSION := {rom_name}-11.0-$(shell date -u +%Y%m%d)-$(LINEAGE_BUILD)-v{rom_version}\n"
+        f"LINEAGE_DISPLAY_VERSION := {rom_name}-11.0-$(LINEAGE_BUILD)-v{rom_version}\n"
+        "# End NovaOS Custom Branding"
     )
-    text, ch2 = replace_line_exact(
-        text,
-        r"^LINEAGE_DISPLAY_VERSION\s*:=.*$",
-        target_display_ver,
-        "LINEAGE_DISPLAY_VERSION",
-        common_mk,
+    block_re = re.compile(
+        r"# NovaOS Custom Branding\n.*?# End NovaOS Custom Branding",
+        flags=re.DOTALL,
     )
-    changed = ch1 or ch2
-
-    if changed:
-        write_lf(common_mk, text)
-        print(f"[OK] Patched NovaOS branding in {common_mk.name}")
+    match = block_re.search(text)
+    if match:
+        if match.group(0) != branding_block:
+            text = block_re.sub(branding_block, text, count=1)
+            write_lf(common_mk, text)
+            print(f"[OK] Updated NovaOS branding block in {common_mk.name}")
+        else:
+            print(f"[SKIP] NovaOS branding already applied in {common_mk.name}")
     else:
-        print(f"[SKIP] NovaOS branding already applied in {common_mk.name}")
+        anchor = "-include $(WORKSPACE)/build_env/image-auto-bits.mk"
+        if anchor in text:
+            text = text.replace(anchor, branding_block + "\n\n" + anchor, 1)
+        else:
+            text = text.rstrip("\n") + "\n\n" + branding_block + "\n"
+        write_lf(common_mk, text)
+        print(f"[OK] Patched NovaOS branding block in {common_mk.name}")
+
+    bacon_mk = rom_root / "vendor" / "lineage" / "build" / "tasks" / "bacon.mk"
+    if bacon_mk.is_file():
+        bacon_text = read_lf(bacon_mk)
+        old_pkg = "LINEAGE_TARGET_PACKAGE := $(PRODUCT_OUT)/lineage-$(LINEAGE_VERSION).zip"
+        new_pkg = "LINEAGE_TARGET_PACKAGE := $(PRODUCT_OUT)/$(LINEAGE_VERSION).zip"
+        if old_pkg in bacon_text:
+            bacon_text = bacon_text.replace(old_pkg, new_pkg, 1)
+            write_lf(bacon_mk, bacon_text)
+            print(f"[OK] Patched custom ZIP filename in {bacon_mk.name}")
+        else:
+            print(f"[SKIP] Custom ZIP filename already set in {bacon_mk.name}")
 
     extra_mk = rom_root / "vendor" / "extra" / "product.mk"
     extra_content = (
@@ -560,10 +574,9 @@ def patch_debloat(vendor_lineage_dir: Path) -> None:
         vendor_lineage_dir / "config" / "common_mobile.mk",
         {"Email", "Exchange2", "Backgrounds", "Eleven", "Etar", "Jelly", "Seedvault"},
     )
-    _debloat_file(
-        vendor_lineage_dir / "config" / "crdroid.mk",
-        {"crDroidMusic", "MatLog"},
-    )
+    crdroid_mk = vendor_lineage_dir / "config" / "crdroid.mk"
+    if crdroid_mk.is_file():
+        _debloat_file(crdroid_mk, {"crDroidMusic", "MatLog"})
 
 
 def _validate_identifier(value: str, label: str) -> str:

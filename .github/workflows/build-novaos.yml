@@ -59,7 +59,7 @@ permissions:
 
 jobs:
   build-novaos:
-    name: Build NovaOS 11 (crDroid 7 base / on7xelte)
+    name: Build NovaOS 11 (LineageOS 18.1 synchronized base / on7xelte)
     runs-on: ubuntu-22.04
     timeout-minutes: 360
 
@@ -117,7 +117,7 @@ jobs:
             done
           done
 
-      - name: Install Android 11 / crDroid 7 build dependencies
+      - name: Install Android 11 build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -223,7 +223,7 @@ jobs:
             exit 1
           fi
 
-      - name: Initialize repo and shallow-sync crDroid 11.0 + on7xelte
+      - name: Initialize repo and shallow-sync LineageOS 18.1 (Android 11) + on7xelte
         run: |
           export TMPDIR="/rom/_tmp"
           git config --global user.name "NovaBuilder"
@@ -233,7 +233,7 @@ jobs:
           git config --global http.lowSpeedTime 60
 
           cd /rom
-          repo init -u https://github.com/crdroidandroid/android.git -b 11.0 --depth=1 --no-repo-verify -g default,-darwin,-mips,-notdefault
+          repo init -u https://github.com/LineageOS/android.git -b lineage-18.1 --depth=1 --no-repo-verify -g default,-darwin,-mips,-notdefault
           mkdir -p .repo/local_manifests
 
           if [ "${INCLUDE_GAPPS}" = "true" ]; then
@@ -301,7 +301,7 @@ jobs:
           export USE_THINLTO_CACHE=false
           lunch "lineage_on7xelte-${BUILD_VARIANT}" || exit 1
           set -eo pipefail
-          m -j3 bacon
+          m -j4 bacon
 
       - name: Verify system.img size, checksum, and package release artifacts
         id: pkg
@@ -355,7 +355,7 @@ jobs:
           fi
 
           cat > "${STAGE_DIR}/build_info.txt" <<EOF
-          ROM: ${ROM_NAME} v${ROM_VERSION} (Android 11 / crDroid 7 base)
+          ROM: ${ROM_NAME} v${ROM_VERSION} (Android 11 / LineageOS 18.1 synchronized base)
           Device: Samsung Galaxy J7 Prime (SM-G610F / on7xelte)
           Kernel: Exynos 7870 3.18 (${KERNEL_TAG})
           Maintainer: ${{ github.actor }}

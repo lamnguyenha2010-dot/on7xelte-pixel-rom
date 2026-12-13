@@ -19,12 +19,15 @@ import customize_rom  # noqa: E402
 
 COMMON_MK_SAMPLE = """\
 $(call inherit-product-if-exists, vendor/extra/product.mk)
-PRODUCT_BRAND ?= crDroidAndroid
-PRODUCT_VERSION_MAJOR = 11
-PRODUCT_VERSION_MINOR = 0
-CR_VERSION := 7.39
-LINEAGE_VERSION := crDroidAndroid-$(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR)-$(shell date +%Y%m%d)-$(LINEAGE_BUILD)-v$(CR_VERSION)
-LINEAGE_DISPLAY_VERSION := crDroidAndroid-$(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR)-$(LINEAGE_BUILD)-v$(CR_VERSION)
+PRODUCT_VERSION_MAJOR = 18
+PRODUCT_VERSION_MINOR = 1
+LINEAGE_VERSION := $(PRODUCT_VERSION_MAJOR).$(PRODUCT_VERSION_MINOR)-$(shell date -u +%Y%m%d)-$(LINEAGE_BUILDTYPE)-$(LINEAGE_BUILD)
+LINEAGE_DISPLAY_VERSION := $(LINEAGE_VERSION)
+-include $(WORKSPACE)/build_env/image-auto-bits.mk
+"""
+
+BACON_MK_SAMPLE = """\
+LINEAGE_TARGET_PACKAGE := $(PRODUCT_OUT)/lineage-$(LINEAGE_VERSION).zip
 """
 
 COMMON_MOBILE_MK_SAMPLE = """\
@@ -129,6 +132,7 @@ def create_mock_rom_tree(root: Path) -> dict[str, Path]:
     """Create a minimal mock crDroid 11 + on7xelte tree for testing."""
     files = {
         "common_mk": root / "vendor" / "lineage" / "config" / "common.mk",
+        "bacon_mk": root / "vendor" / "lineage" / "build" / "tasks" / "bacon.mk",
         "common_mobile_mk": root / "vendor" / "lineage" / "config" / "common_mobile.mk",
         "crdroid_mk": root / "vendor" / "lineage" / "config" / "crdroid.mk",
         "defconfig": root
@@ -160,6 +164,7 @@ def create_mock_rom_tree(root: Path) -> dict[str, Path]:
     }
     contents = {
         "common_mk": COMMON_MK_SAMPLE,
+        "bacon_mk": BACON_MK_SAMPLE,
         "common_mobile_mk": COMMON_MOBILE_MK_SAMPLE,
         "crdroid_mk": CRDROID_MK_SAMPLE,
         "defconfig": KERNEL_DEFCONFIG_SAMPLE,
@@ -216,9 +221,10 @@ class CustomizeRomTests(unittest.TestCase):
             self.assertIn("ro.adb.secure=1", extra_text)
 
             # Branding checks
-            self.assertIn("LINEAGE_VERSION := NovaOS-", snapshot["common_mk"])
+            self.assertIn("LINEAGE_VERSION := NovaOS-11.0-", snapshot["common_mk"])
             self.assertIn("-v1.0", snapshot["common_mk"])
-            self.assertIn("LINEAGE_DISPLAY_VERSION := NovaOS-", snapshot["common_mk"])
+            self.assertIn("LINEAGE_DISPLAY_VERSION := NovaOS-11.0-", snapshot["common_mk"])
+            self.assertIn("LINEAGE_TARGET_PACKAGE := $(PRODUCT_OUT)/$(LINEAGE_VERSION).zip", snapshot["bacon_mk"])
 
             # Kernel checks
             self.assertIn('CONFIG_LOCALVERSION="-NovaKernel-7870"', snapshot["defconfig"])

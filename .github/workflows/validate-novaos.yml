@@ -35,21 +35,19 @@ jobs:
             fi
           }
 
-          check_ref "https://github.com/crdroidandroid/android.git" "11.0"
+          check_ref "https://github.com/LineageOS/android.git" "lineage-18.1"
           check_ref "https://github.com/DevOtag-Open-Source/android_device_samsung_on7xelte.git" "eleven"
           check_ref "https://github.com/DevOtag-Open-Source/android_vendor_samsung_on7xelte.git" "eleven"
           check_ref "https://github.com/DevOtag-Open-Source/android_kernel_samsung_exynos7870.git" "eleven"
           check_ref "https://github.com/LineageOS/android_hardware_samsung.git" "lineage-18.1"
           check_ref "https://gitlab.com/MindTheGapps/vendor_gapps.git" "rho"
-          check_ref "https://gitlab.com/crdroidandroid/android_external_faceunlock.git" ""
-          check_ref "https://gitlab.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-r445002.git" ""
 
       - name: Dry-run customize_rom.py against real upstream trees (2x idempotency)
         run: |
           mkdir -p /tmp/novaos-dryrun/device/samsung /tmp/novaos-dryrun/kernel/samsung /tmp/novaos-dryrun/vendor
           git clone --depth=1 -b eleven https://github.com/DevOtag-Open-Source/android_device_samsung_on7xelte.git /tmp/novaos-dryrun/device/samsung/on7xelte
           git clone --depth=1 -b eleven https://github.com/DevOtag-Open-Source/android_kernel_samsung_exynos7870.git /tmp/novaos-dryrun/kernel/samsung/exynos7870
-          git clone --depth=1 -b 11.0 https://github.com/crdroidandroid/android_vendor_crdroid.git /tmp/novaos-dryrun/vendor/lineage
+          git clone --depth=1 -b lineage-18.1 https://github.com/LineageOS/android_vendor_lineage.git /tmp/novaos-dryrun/vendor/lineage
 
           echo "=== Run 1 ==="
           python3 scripts/customize_rom.py \
