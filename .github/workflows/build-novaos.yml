@@ -245,7 +245,7 @@ jobs:
           repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j8 \
             || repo sync -c --no-clone-bundle --no-tags --optimized-fetch --prune --force-sync -j4
 
-      - name: Reclaim pre-build disk space (.repo, .git, non-Linux prebuilts, CTS/VTS)
+      - name: Reclaim pre-build disk space (.repo, .git, non-Linux & emulator prebuilts)
         run: |
           echo "=== Disk usage BEFORE cleanup ==="
           df -h /rom
@@ -254,7 +254,6 @@ jobs:
           rm -rf /rom/prebuilts/*/darwin-x86 /rom/prebuilts/*/*/darwin-x86
           rm -rf /rom/prebuilts/sdk/tools/darwin /rom/prebuilts/sdk/tools/windows
           rm -rf /rom/prebuilts/android-emulator /rom/prebuilts/qemu-kernel /rom/prebuilts/go/darwin-x86 /rom/prebuilts/jdk/*/darwin-x86
-          rm -rf /rom/cts /rom/developers /rom/docs /rom/test/vts /rom/test/vts-testcase
           if [ -d /rom/vendor/gapps ]; then
             rm -rf /rom/vendor/gapps/arm64 /rom/vendor/gapps/x86
           fi
@@ -302,7 +301,7 @@ jobs:
           export USE_THINLTO_CACHE=false
           lunch "lineage_on7xelte-${BUILD_VARIANT}" || exit 1
           set -eo pipefail
-          mka bacon -j3
+          m -j3 bacon
 
       - name: Verify system.img size, checksum, and package release artifacts
         id: pkg
