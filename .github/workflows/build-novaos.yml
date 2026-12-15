@@ -266,7 +266,7 @@ jobs:
           repo init -u https://github.com/LineageOS/android.git -b lineage-18.1 --depth=1 --no-repo-verify -g default,-darwin,-mips,-notdefault
           mkdir -p .repo/local_manifests
 
-          if [ "${INCLUDE_GAPPS}" = "true" ]; then
+          if [ "${INCLUDE_GAPPS}" = "flase" ]; then
             cp "${GITHUB_WORKSPACE}/manifests/novaos_on7xelte.xml" .repo/local_manifests/novaos_on7xelte.xml
           else
             grep -v 'vendor/gapps\|gitlab-mtg' "${GITHUB_WORKSPACE}/manifests/novaos_on7xelte.xml" > .repo/local_manifests/novaos_on7xelte.xml
