@@ -81,7 +81,7 @@ jobs:
           ROM_NAME="${INPUT_ROM_NAME:-NovaOS}"
           ROM_VERSION="${INPUT_ROM_VERSION:-1.0}"
           KERNEL_TAG="${INPUT_KERNEL_TAG:-NovaKernel-7870}"
-          INCLUDE_GAPPS="${INPUT_INCLUDE_GAPPS:-falsealse}"
+          INCLUDE_GAPPS="${INPUT_INCLUDE_GAPPS:-false}"
           DEBLOAT="${INPUT_DEBLOAT:-true}"
           BUILD_VARIANT="${INPUT_BUILD_VARIANT:-userdebug}"
           DEXPREOPT_MODE="${INPUT_DEXPREOPT_MODE:-boot_and_system_server}"
